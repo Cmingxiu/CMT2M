@@ -10,3 +10,6 @@ the man walked forward, spun right on one foot and walked back to his original p
 the person was pushed but did not fall.#124
 this person stumbles left and right while moving forward.#132
 a person reaching down and picking something up.#148
+the person crouches and walks forward.#156
+A person sneaks away while walking sideways.#196
+A person walks forwards, sits.#132

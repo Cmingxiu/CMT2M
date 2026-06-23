@@ -5,7 +5,8 @@ import numpy as np
 from torch.utils.data import DataLoader
 from os.path import join as pjoin
 
-from models.mask_transformer.transformer import ResidualTransformer
+from models.mask_transformer.transformer_cmx2 import MaskTransformer  # changed
+from models.mask_transformer.transformer_cmx2 import ResidualTransformer  # changed
 from models.mask_transformer.transformer_trainer import ResidualTransformerTrainer
 from models.vq.model import RVQVAE
 
@@ -17,7 +18,7 @@ from utils.get_opt import get_opt
 from utils.fixseed import fixseed
 from utils.paramUtil import t2m_kinematic_chain, kit_kinematic_chain
 
-from data.t2m_dataset import Text2MotionDataset
+from data.t2m_dataset_cmx import Text2MotionDataset
 from motion_loaders.dataset_motion_loader import get_dataset_motion_loader
 from models.t2m_eval_wrapper import EvaluatorModelWrapper
 
@@ -55,6 +56,41 @@ def load_vq_model():
     print(f'Loading VQ Model {opt.vq_name}')
     vq_model.to(opt.device)
     return vq_model, vq_opt
+
+def load_trans_model(opt, vq_model, which_model):
+    opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'opt.txt')
+    vq_opt = get_opt(opt_path, opt.device)
+
+    opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.mask_name, 'opt.txt')
+    model_opt = get_opt(opt_path, opt.device)
+    model_opt.num_tokens = vq_opt.nb_code
+    model_opt.num_quantizers = vq_opt.num_quantizers
+    model_opt.code_dim = vq_opt.code_dim
+    clip_version = 'ViT-B/32'
+    t2m_transformer = MaskTransformer(code_dim=model_opt.code_dim,
+                                      cond_mode='text',
+                                      latent_dim=model_opt.latent_dim,
+                                      ff_size=model_opt.ff_size,
+                                      num_layers=model_opt.n_layers,
+                                      num_heads=model_opt.n_heads,
+                                      dropout=model_opt.dropout,
+                                      clip_dim=512,
+                                      cond_drop_prob=model_opt.cond_drop_prob,
+                                      clip_version=clip_version,
+                                      codebook=vq_model.quantizer.codebooks[0],
+                                      opt=model_opt)
+    codebook_0 = vq_model.quantizer.codebooks[0]  # (num_codes, code_dim)
+    t2m_transformer.load_codebook(codebook_0.detach())
+
+    ckpt = torch.load(pjoin(model_opt.checkpoints_dir, model_opt.dataset_name, model_opt.name, 'model', 'net_best_fid.tar'),
+                      map_location=opt.device)
+    model_key = 't2m_transformer' if 't2m_transformer' in ckpt else 'trans'
+    # print(ckpt.keys())
+    missing_keys, unexpected_keys = t2m_transformer.load_state_dict(ckpt[model_key], strict=False)
+    assert len(unexpected_keys) == 0
+    assert all([k.startswith('clip_model.') for k in missing_keys])
+    print(f'Loading Mask Transformer {opt.name} from epoch {ckpt["ep"]} !')
+    return t2m_transformer
 
 if __name__ == '__main__':
     parser = TrainT2MOptions()
@@ -103,6 +139,7 @@ if __name__ == '__main__':
     opt.text_dir = pjoin(opt.data_root, 'texts')
 
     vq_model, vq_opt = load_vq_model()
+    # mask_transformer = load_trans_model(opt, vq_model, 'fid')
 
     clip_version = 'ViT-B/32'
 
@@ -120,31 +157,18 @@ if __name__ == '__main__':
                                           clip_dim=512,
                                           shared_codebook=vq_opt.shared_codebook,
                                           cond_drop_prob=opt.cond_drop_prob,
-                                          # codebook=vq_model.quantizer.codebooks[0] if opt.fix_token_emb else None,
+                                        #   codebook=vq_model.quantizer.codebooks,
                                             share_weight=opt.share_weight,
                                           clip_version=clip_version,
                                           opt=opt)
-    # else:
-    #     res_transformer = ResidualTransformer(code_dim=vq_opt.code_dim,
-    #                                           cond_mode='text',
-    #                                           latent_dim=opt.latent_dim,
-    #                                           ff_size=opt.ff_size,
-    #                                           num_layers=opt.n_layers,
-    #                                           num_heads=opt.n_heads,
-    #                                           dropout=opt.dropout,
-    #                                           clip_dim=512,
-    #                                           shared_codebook=vq_opt.shared_codebook,
-    #                                           cond_drop_prob=opt.cond_drop_prob,
-    #                                           # codebook=vq_model.quantizer.codebooks[0] if opt.fix_token_emb else None,
-    #                                           clip_version=clip_version,
-    #                                           opt=opt)
-
+    # print(vq_model.quantizer.codebooks.shape)
+    res_transformer.load_vq_codebooks(vq_model.quantizer.codebooks)
 
     all_params = 0
     pc_transformer = sum(param.numel() for param in res_transformer.parameters_wo_clip())
 
-    print(res_transformer)
-    # print("Total parameters of t2m_transformer net: {:.2f}M".format(pc_transformer / 1000_000))
+    # print(res_transformer)
+    print("Total parameters of t2m_transformer net: {:.2f}M".format(pc_transformer / 1000_000))
     all_params += pc_transformer
 
     print('Total parameters of all models: {:.2f}M'.format(all_params / 1000_000))
@@ -158,8 +182,8 @@ if __name__ == '__main__':
     train_dataset = Text2MotionDataset(opt, mean, std, train_split_file)
     val_dataset = Text2MotionDataset(opt, mean, std, val_split_file)
 
-    train_loader = DataLoader(train_dataset, batch_size=opt.batch_size, num_workers=4, shuffle=True, drop_last=True)
-    val_loader = DataLoader(val_dataset, batch_size=opt.batch_size, num_workers=4, shuffle=True, drop_last=True)
+    train_loader = DataLoader(train_dataset, batch_size=opt.batch_size, num_workers=2, shuffle=True, drop_last=True)
+    val_loader = DataLoader(val_dataset, batch_size=opt.batch_size, num_workers=2, shuffle=True, drop_last=True)
 
     eval_val_loader, _ = get_dataset_motion_loader(dataset_opt_path, 32, 'val', device=opt.device)
 

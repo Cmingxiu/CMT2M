@@ -4,7 +4,7 @@ from os.path import join as pjoin
 import torch
 import torch.nn.functional as F
 
-from models.mask_transformer.transformer import MaskTransformer, ResidualTransformer
+from models.mask_transformer.transformer_cmx1 import MaskTransformer, ResidualTransformer
 from models.vq.model import RVQVAE, LengthEstimator
 
 from options.eval_option import EvalT2MOptions
@@ -60,14 +60,14 @@ if __name__ == '__main__':
     #################################
     res_opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.res_name, 'opt.txt')
     res_opt = get_opt(res_opt_path, device=opt.device)
-    res_model = load_res_model(res_opt, vq_opt, opt)
+    res_model = load_res_model(vq_model,res_opt, vq_opt, opt)
 
     assert res_opt.vq_name == model_opt.vq_name
 
     #################################
     ######Loading M-Transformer######
     #################################
-    t2m_transformer = load_trans_model(model_opt, opt, 'latest.tar')
+    t2m_transformer = load_trans_model(vq_model,model_opt, opt, 'latest.tar')
 
     t2m_transformer.eval()
     vq_model.eval()

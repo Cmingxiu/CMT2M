@@ -5,7 +5,7 @@ import numpy as np
 from torch.utils.data import DataLoader
 from os.path import join as pjoin
 
-from models.mask_transformer.transformer import MaskTransformer
+from models.mask_transformer.transformer_cmx import MaskTransformer  # changed
 from models.mask_transformer.transformer_trainer import MaskTransformerTrainer
 from models.vq.model import RVQVAE
 
@@ -17,7 +17,7 @@ from utils.get_opt import get_opt
 from utils.fixseed import fixseed
 from utils.paramUtil import t2m_kinematic_chain, kit_kinematic_chain
 
-from data.t2m_dataset import Text2MotionDataset
+from data.t2m_dataset_cmx import Text2MotionDataset
 from motion_loaders.dataset_motion_loader import get_dataset_motion_loader
 from models.t2m_eval_wrapper import EvaluatorModelWrapper
 
@@ -117,10 +117,12 @@ if __name__ == '__main__':
                                       clip_dim=512,
                                       cond_drop_prob=opt.cond_drop_prob,
                                       clip_version=clip_version,
+                                      codebook=vq_model.quantizer.codebooks[0],
                                       opt=opt)
 
     # if opt.fix_token_emb:
     #     t2m_transformer.load_and_freeze_token_emb(vq_model.quantizer.codebooks[0])
+    t2m_transformer.load_codebook(vq_model.quantizer.codebooks[0].detach())
 
     all_params = 0
     pc_transformer = sum(param.numel() for param in t2m_transformer.parameters_wo_clip())

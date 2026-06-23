@@ -1,6 +1,6 @@
 import torch.nn as nn
 from models.vq.resnet import Resnet1D
-
+import pdb
 
 class Encoder(nn.Module):
     def __init__(self,
@@ -31,6 +31,7 @@ class Encoder(nn.Module):
         self.model = nn.Sequential(*blocks)
 
     def forward(self, x):
+        # (256, 512, 64)——>(32)——>(16)
         return self.model(x)
 
 

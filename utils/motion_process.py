@@ -413,6 +413,8 @@ def recover_from_ric(data, joints_num):
     positions = torch.cat([r_pos.unsqueeze(-2), positions], dim=-2)
 
     return positions
+
+
 '''
 For Text2Motion Dataset
 '''

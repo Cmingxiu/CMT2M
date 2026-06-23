@@ -2,8 +2,8 @@ import os
 from os.path import join as pjoin
 
 import torch
-
-from models.mask_transformer.transformer import MaskTransformer, ResidualTransformer
+from models.mask_transformer.transformer_cmx1 import MaskTransformer # changed
+from models.mask_transformer.transformer_cmx1 import   ResidualTransformer  # changed
 from models.vq.model import RVQVAE
 
 from options.eval_option import EvalT2MOptions
@@ -15,6 +15,19 @@ import utils.eval_t2m as eval_t2m
 from utils.fixseed import fixseed
 
 import numpy as np
+import time
+
+def save_perf_txt(out_dir, perf_dict, file_name="system_perf_t2m.txt"):
+    os.makedirs(out_dir, exist_ok=True)
+    save_path = pjoin(out_dir, file_name)
+
+    with open(save_path, "w", encoding="utf-8") as f:
+        f.write("T2M System Performance Test\n")
+        f.write("=" * 40 + "\n")
+        for k, v in perf_dict.items():
+            f.write(f"{k}: {v}\n")
+
+    print(f">>> performance saved to: {save_path}")
 
 def load_vq_model(vq_opt):
     # opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.vq_name, 'opt.txt')
@@ -37,7 +50,7 @@ def load_vq_model(vq_opt):
     print(f'Loading VQ Model {vq_opt.name} Completed!')
     return vq_model, vq_opt
 
-def load_trans_model(model_opt, which_model):
+def load_trans_model(model_opt, vq_model, which_model):
     t2m_transformer = MaskTransformer(code_dim=model_opt.code_dim,
                                       cond_mode='text',
                                       latent_dim=model_opt.latent_dim,
@@ -48,18 +61,22 @@ def load_trans_model(model_opt, which_model):
                                       clip_dim=512,
                                       cond_drop_prob=model_opt.cond_drop_prob,
                                       clip_version=clip_version,
+                                      codebook=vq_model.quantizer.codebooks[0],
                                       opt=model_opt)
-    ckpt = torch.load(pjoin(model_opt.checkpoints_dir, model_opt.dataset_name, model_opt.name, 'model', which_model),
+    codebook_0 = vq_model.quantizer.codebooks[0]  # (num_codes, code_dim)
+    t2m_transformer.load_codebook(codebook_0.detach())
+
+    ckpt = torch.load(pjoin(model_opt.checkpoints_dir, model_opt.dataset_name, model_opt.name, 'model', 'net_best_fid.tar'),
                       map_location=opt.device)
     model_key = 't2m_transformer' if 't2m_transformer' in ckpt else 'trans'
     # print(ckpt.keys())
     missing_keys, unexpected_keys = t2m_transformer.load_state_dict(ckpt[model_key], strict=False)
     assert len(unexpected_keys) == 0
     assert all([k.startswith('clip_model.') for k in missing_keys])
-    print(f'Loading Mask Transformer {opt.name} from epoch {ckpt["ep"]}!')
+    print(f'Loading Mask Transformer {opt.name} from epoch {ckpt["ep"]}')
     return t2m_transformer
 
-def load_res_model(res_opt):
+def load_res_model(vq_model,res_opt):
     res_opt.num_quantizers = vq_opt.num_quantizers
     res_opt.num_tokens = vq_opt.nb_code
     res_transformer = ResidualTransformer(code_dim=vq_opt.code_dim,
@@ -76,13 +93,14 @@ def load_res_model(res_opt):
                                             share_weight=res_opt.share_weight,
                                             clip_version=clip_version,
                                             opt=res_opt)
+    res_transformer.load_vq_codebooks(vq_model.quantizer.codebooks)
 
     ckpt = torch.load(pjoin(res_opt.checkpoints_dir, res_opt.dataset_name, res_opt.name, 'model', 'net_best_fid.tar'),
-                      map_location=opt.device)
+                      map_location=opt.device, weights_only=False)
     missing_keys, unexpected_keys = res_transformer.load_state_dict(ckpt['res_transformer'], strict=False)
     assert len(unexpected_keys) == 0
     assert all([k.startswith('clip_model.') for k in missing_keys])
-    print(f'Loading Residual Transformer {res_opt.name} from epoch {ckpt["ep"]}!')
+    print(f'Loading Residual Transformer {res_opt.name} from epoch {ckpt["ep"]},and the FID{ckpt["fid"]}!')
     return res_transformer
 
 if __name__ == '__main__':
@@ -118,8 +136,9 @@ if __name__ == '__main__':
     model_opt.code_dim = vq_opt.code_dim
 
     res_opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.res_name, 'opt.txt')
+    print(res_opt_path)
     res_opt = get_opt(res_opt_path, device=opt.device)
-    res_model = load_res_model(res_opt)
+    res_model = load_res_model(vq_model, res_opt)
 
     assert res_opt.vq_name == model_opt.vq_name
 
@@ -139,7 +158,7 @@ if __name__ == '__main__':
         if opt.which_epoch != "all" and opt.which_epoch not in file:
             continue
         print('loading checkpoint {}'.format(file))
-        t2m_transformer = load_trans_model(model_opt, file)
+        t2m_transformer = load_trans_model(model_opt,vq_model, file)
         t2m_transformer.eval()
         vq_model.eval()
         res_model.eval()
@@ -147,6 +166,19 @@ if __name__ == '__main__':
         t2m_transformer.to(opt.device)
         vq_model.to(opt.device)
         res_model.to(opt.device)
+
+        total_params_m = (
+    sum(p.numel() for name, p in t2m_transformer.named_parameters() if not name.startswith("clip_model.")) +
+    sum(p.numel() for name, p in res_model.named_parameters() if not name.startswith("clip_model."))
+) / 1000000.0
+
+        print(f">>> total params: {total_params_m:.2f}M")
+
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats(opt.device)
+
+        st = time.time()
+        perf_info = None
 
         fid = []
         div = []
@@ -156,15 +188,23 @@ if __name__ == '__main__':
         matching = []
         mm = []
 
-        repeat_time = 20
+        repeat_time = 1
         for i in range(repeat_time):
             with torch.no_grad():
-                best_fid, best_div, Rprecision, best_matching, best_mm = \
-                    eval_t2m.evaluation_mask_transformer_test_plus_res(eval_val_loader, vq_model, res_model, t2m_transformer,
-                                                                       i, eval_wrapper=eval_wrapper,
-                                                         time_steps=opt.time_steps, cond_scale=opt.cond_scale,
-                                                         temperature=opt.temperature, topkr=opt.topkr,
-                                                                       force_mask=opt.force_mask, cal_mm=True)
+                # best_fid, best_div, Rprecision, best_matching, best_mm = \
+                #     eval_t2m.evaluation_mask_transformer_test_plus_res(eval_val_loader, vq_model, res_model, t2m_transformer,
+                #                                                        i, eval_wrapper=eval_wrapper,
+                #                                          time_steps=opt.time_steps, cond_scale=opt.cond_scale,
+                #                                          temperature=opt.temperature, topkr=opt.topkr,
+                #                                                        force_mask=opt.force_mask, cal_mm=True)
+                best_fid, best_div, Rprecision, best_matching, best_mm, perf_info = \
+                        eval_t2m.evaluation_mask_transformer_test_plus_res(
+                            eval_val_loader, vq_model, res_model, t2m_transformer,
+                            i, eval_wrapper=eval_wrapper,
+                            time_steps=opt.time_steps, cond_scale=opt.cond_scale,
+                            temperature=opt.temperature, topkr=opt.topkr,
+                            force_mask=opt.force_mask, cal_mm=True
+                        )
             fid.append(best_fid)
             div.append(best_div)
             top1.append(Rprecision[0])
@@ -181,6 +221,7 @@ if __name__ == '__main__':
         matching = np.array(matching)
         mm = np.array(mm)
 
+
         print(f'{file} final result:')
         print(f'{file} final result:', file=f, flush=True)
 
@@ -189,9 +230,33 @@ if __name__ == '__main__':
                     f"\tTOP1: {np.mean(top1):.3f}, conf. {np.std(top1) * 1.96 / np.sqrt(repeat_time):.3f}, TOP2. {np.mean(top2):.3f}, conf. {np.std(top2) * 1.96 / np.sqrt(repeat_time):.3f}, TOP3. {np.mean(top3):.3f}, conf. {np.std(top3) * 1.96 / np.sqrt(repeat_time):.3f}\n" \
                     f"\tMatching: {np.mean(matching):.3f}, conf. {np.std(matching) * 1.96 / np.sqrt(repeat_time):.3f}\n" \
                     f"\tMultimodality:{np.mean(mm):.3f}, conf.{np.std(mm) * 1.96 / np.sqrt(repeat_time):.3f}\n\n"
+
         # logger.info(msg_final)
         print(msg_final)
         print(msg_final, file=f, flush=True)
+
+
+        total_time = time.time() - st
+        total_infer_samples = perf_info["total_samples"] * repeat_time
+
+        perf_dict = {
+            "params_m": round(total_params_m, 3),
+            "repeat_time": repeat_time,
+            "total_test_samples": perf_info["total_samples"],
+            "total_infer_samples": total_infer_samples,
+            "avg_text_words": round(perf_info["avg_text_words"], 3),
+            "avg_output_frames": round(perf_info["avg_motion_frames"], 3),
+            "total_time_s": round(total_time, 4),
+            "avg_time_per_sample_ms": round(total_time / total_infer_samples * 1000, 4),
+            "fps": round(total_infer_samples / total_time, 4),
+        }
+
+        if torch.cuda.is_available():
+            perf_dict["gpu_peak_memory_mb"] = round(
+                torch.cuda.max_memory_allocated(opt.device) / 1024 / 1024, 4
+            )
+
+        save_perf_txt(out_dir, perf_dict, file_name="system_perf_t2m.txt")
 
     f.close()
 

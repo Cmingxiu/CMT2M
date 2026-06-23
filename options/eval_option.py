@@ -25,14 +25,17 @@ class EvalT2MOptions(BaseOptions):
         self.parser.add_argument('--use_res_model', action="store_true", help='Whether to use residual transformer.')
         # self.parser.add_argument('--est_length', action="store_true", help='Training iterations')
 
-        self.parser.add_argument('--res_name', type=str, default='tres_nlayer8_ld384_ff1024_rvq6ns_cdp0.2_sw', help='Model name of residual transformer')
+        self.parser.add_argument('--res_name', type=str, default='wise_rtrans', help='Model name of residual transformer')  # wise_rtrans/tres_nlayer8_ld384_ff1024_rvq6ns_cdp0.2_sw
         self.parser.add_argument('--text_path', type=str, default="", help='Text prompt file')
 
 
         self.parser.add_argument('-msec', '--mask_edit_section', nargs='*', type=str, help='Indicate sections for editing, use comma to separate the start and end of a section'
                                  'type int will specify the token frame, type float will specify the ratio of seq_len')
         self.parser.add_argument('--text_prompt', default='', type=str, help="A text prompt to be generated. If empty, will take text prompts from dataset.")
-        self.parser.add_argument('--source_motion', default='example_data/000612.npy', type=str, help="Source motion path for editing. (new_joint_vecs format .npy file)")
+        self.parser.add_argument('--source_motion', default='example_data/test1.npy', type=str, help="Source motion path for editing. (new_joint_vecs format .npy file)")
         self.parser.add_argument("--motion_length", default=0, type=int,
                                  help="Motion length for generation, only applicable with single text prompt.")
         self.is_train = False
+
+        # new for motion in_between
+        self.parser.add_argument('--source_motion_list', default='generation/exp5/', type=str, help="Source motion path for in_between. (new_joint_vecs format .npy file)")

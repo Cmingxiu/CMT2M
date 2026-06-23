@@ -541,7 +541,7 @@ def evaluation_mask_transformer(out_dir, val_loader, trans, vq_model, writer, ep
         save_dir = os.path.join(out_dir, 'animation', 'E%04d' % ep)
         os.makedirs(save_dir, exist_ok=True)
         # print(lengths)
-        plot_func(data, save_dir, captions, lengths)
+        # plot_func(data, save_dir, captions, lengths)
 
 
     return best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer
@@ -551,7 +551,7 @@ def evaluation_res_transformer(out_dir, val_loader, trans, vq_model, writer, ep,
                            best_top1, best_top2, best_top3, best_matching, eval_wrapper, plot_func,
                            save_ckpt=False, save_anim=False, cond_scale=2, temperature=1):
 
-    def save(file_name, ep):
+    def save(file_name, ep,best_fid):
         res_trans_state_dict = trans.state_dict()
         clip_weights = [e for e in res_trans_state_dict.keys() if e.startswith('clip_model.')]
         for e in clip_weights:
@@ -561,6 +561,7 @@ def evaluation_res_transformer(out_dir, val_loader, trans, vq_model, writer, ep,
             # 'opt_t2m_transformer': self.opt_t2m_transformer.state_dict(),
             # 'scheduler':self.scheduler.state_dict(),
             'ep': ep,
+            'fid': best_fid,
         }
         torch.save(state, file_name)
 
@@ -596,7 +597,7 @@ def evaluation_res_transformer(out_dir, val_loader, trans, vq_model, writer, ep,
             pred_ids = trans.generate(code_indices[..., 0], clip_text, m_length//4,
                                       temperature=temperature, cond_scale=cond_scale)
             # pred_codes = trans(code_indices[..., 0], clip_text, m_length//4, force_mask=force_mask)
-
+        # print(pred_ids.shape, code_indices.shape)
         pred_motions = vq_model.forward_decoder(pred_ids)
 
         et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_motions.clone(),
@@ -652,7 +653,7 @@ def evaluation_res_transformer(out_dir, val_loader, trans, vq_model, writer, ep,
         print(msg)
         best_fid, best_ep = fid, ep
         if save_ckpt:
-            save(os.path.join(out_dir, 'model', 'net_best_fid.tar'), ep)
+            save(os.path.join(out_dir, 'model', 'net_best_fid.tar'), ep, best_fid)
 
     if matching_score_pred < best_matching:
         msg = f"--> --> \t matching_score Improved from {best_matching:.5f} to {matching_score_pred:.5f} !!!"
@@ -687,7 +688,7 @@ def evaluation_res_transformer(out_dir, val_loader, trans, vq_model, writer, ep,
         save_dir = os.path.join(out_dir, 'animation', 'E%04d' % ep)
         os.makedirs(save_dir, exist_ok=True)
         # print(lengths)
-        plot_func(data, save_dir, captions, lengths)
+        # plot_func(data, save_dir, captions, lengths)
 
 
     return best_fid, best_div, best_top1, best_top2, best_top3, best_matching, writer
@@ -829,6 +830,7 @@ def evaluation_mask_transformer_test(val_loader, vq_model, trans, repeat_id, eva
                                       gsample=gsample, force_mask=force_mask)
 
                 # motion_codes = motion_codes.permute(0, 2, 1)
+                # print(mids[0, :])
                 mids.unsqueeze_(-1)
                 pred_motions = vq_model.forward_decoder(mids)
 
@@ -905,6 +907,7 @@ def evaluation_mask_transformer_test_plus_res(val_loader, vq_model, res_model, t
     vq_model.eval()
     res_model.eval()
 
+    
     motion_annotation_list = []
     motion_pred_list = []
     motion_multimodality = []
@@ -915,16 +918,25 @@ def evaluation_mask_transformer_test_plus_res(val_loader, vq_model, res_model, t
     multimodality = 0
 
     nb_sample = 0
+    total_text_words = 0
+    total_motion_frames = 0
+
     if force_mask or (not cal_mm):
         num_mm_batch = 0
     else:
         num_mm_batch = 3
-
+    # print("num_mm_batch:", num_mm_batch)
     for i, batch in enumerate(val_loader):
         word_embeddings, pos_one_hots, clip_text, sent_len, pose, m_length, token = batch
+
+        total_text_words += sum(len(t.split()) for t in clip_text)
+        total_motion_frames += m_length.sum().item()
+
         m_length = m_length.cuda()
 
         bs, seq = pose.shape[:2]
+        pose = pose.cuda().float()
+        code_indices, all_codes = vq_model.encode(pose)
         # num_joints = 21 if pose.shape[-1] == 251 else 22
 
         # for i in range(mm_batch)
@@ -932,16 +944,22 @@ def evaluation_mask_transformer_test_plus_res(val_loader, vq_model, res_model, t
         # (b, seqlen, c)
             motion_multimodality_batch = []
             for _ in range(30):
-                mids = trans.generate(clip_text, m_length // 4, time_steps, cond_scale,
-                                      temperature=temperature, topk_filter_thres=topkr,
-                                      gsample=gsample, force_mask=force_mask)
+                # mids = trans.generate(clip_text, m_length // 4, time_steps, cond_scale,
+                #                       temperature=temperature, topk_filter_thres=topkr,
+                #                       gsample=gsample, force_mask=force_mask)
+                mids = trans.generate(clip_text, m_length//4, time_steps, cond_scale, temperature=1)
+
 
                 # motion_codes = motion_codes.permute(0, 2, 1)
                 # mids.unsqueeze_(-1)
+                # mids = code_indices[..., 0]
+                # print(mids1[0:1, :])
+                # print(mids[0:1, :])
+                # print(res_cond_scale)
                 pred_ids = res_model.generate(mids, clip_text, m_length // 4, temperature=1, cond_scale=res_cond_scale)
                 # pred_codes = trans(code_indices[..., 0], clip_text, m_length//4, force_mask=force_mask)
                 # pred_ids = torch.where(pred_ids==-1, 0, pred_ids)
-
+                # print(pred_ids.shape)
                 pred_motions = vq_model.forward_decoder(pred_ids)
 
                 # pred_motions = vq_model.decoder(codes)
@@ -954,12 +972,14 @@ def evaluation_mask_transformer_test_plus_res(val_loader, vq_model, res_model, t
             motion_multimodality_batch = torch.cat(motion_multimodality_batch, dim=1) #(bs, 30, d)
             motion_multimodality.append(motion_multimodality_batch)
         else:
-            mids = trans.generate(clip_text, m_length // 4, time_steps, cond_scale,
-                                  temperature=temperature, topk_filter_thres=topkr,
-                                  force_mask=force_mask)
+            # mids = trans.generate(clip_text, m_length // 4, time_steps, cond_scale,
+            #                       temperature=temperature, topk_filter_thres=topkr,
+            #                       force_mask=force_mask)
+            mids = trans.generate(clip_text, m_length//4, time_steps, cond_scale, temperature=1)
 
             # motion_codes = motion_codes.permute(0, 2, 1)
             # mids.unsqueeze_(-1)
+            # mids = code_indices[..., 0]
             pred_ids = res_model.generate(mids, clip_text, m_length // 4, temperature=1, cond_scale=res_cond_scale)
             # pred_codes = trans(code_indices[..., 0], clip_text, m_length//4, force_mask=force_mask)
             # pred_ids = torch.where(pred_ids == -1, 0, pred_ids)
@@ -1014,4 +1034,11 @@ def evaluation_mask_transformer_test_plus_res(val_loader, vq_model, res_model, t
           f"matching_score_real. {matching_score_real:.4f}, matching_score_pred. {matching_score_pred:.4f}," \
           f"multimodality. {multimodality:.4f}"
     print(msg)
-    return fid, diversity, R_precision, matching_score_pred, multimodality
+
+    perf_info = {
+    "total_samples": nb_sample,
+    "avg_text_words": total_text_words / nb_sample,
+    "avg_motion_frames": total_motion_frames / nb_sample,
+    }
+    # return fid, diversity, R_precision, matching_score_pred, multimodality
+    return fid, diversity, R_precision, matching_score_pred, multimodality, perf_info

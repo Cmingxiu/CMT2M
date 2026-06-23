@@ -4,7 +4,7 @@ from os.path import join as pjoin
 import torch
 import torch.nn.functional as F
 
-from models.mask_transformer.transformer import MaskTransformer, ResidualTransformer
+from models.mask_transformer.transformer_cmx1 import MaskTransformer, ResidualTransformer  # changed
 from models.vq.model import RVQVAE, LengthEstimator
 
 from options.eval_option import EvalT2MOptions
@@ -44,7 +44,7 @@ def load_vq_model(vq_opt):
     print(f'Loading VQ Model {vq_opt.name} Completed!')
     return vq_model, vq_opt
 
-def load_trans_model(model_opt, opt, which_model):
+def load_trans_model(vq_model,model_opt, opt, which_model):
     t2m_transformer = MaskTransformer(code_dim=model_opt.code_dim,
                                       cond_mode='text',
                                       latent_dim=model_opt.latent_dim,
@@ -54,10 +54,11 @@ def load_trans_model(model_opt, opt, which_model):
                                       dropout=model_opt.dropout,
                                       clip_dim=512,
                                       cond_drop_prob=model_opt.cond_drop_prob,
+                                      codebook=vq_model.quantizer.codebooks[0],
                                       clip_version=clip_version,
                                       opt=model_opt)
-    ckpt = torch.load(pjoin(model_opt.checkpoints_dir, model_opt.dataset_name, model_opt.name, 'model', which_model),
-                      map_location='cpu')
+    ckpt = torch.load(pjoin(model_opt.checkpoints_dir, model_opt.dataset_name, model_opt.name, 'model', 'net_best_fid.tar'),
+                      map_location='cpu', weights_only=False)
     model_key = 't2m_transformer' if 't2m_transformer' in ckpt else 'trans'
     # print(ckpt.keys())
     missing_keys, unexpected_keys = t2m_transformer.load_state_dict(ckpt[model_key], strict=False)
@@ -66,7 +67,7 @@ def load_trans_model(model_opt, opt, which_model):
     print(f'Loading Transformer {opt.name} from epoch {ckpt["ep"]}!')
     return t2m_transformer
 
-def load_res_model(res_opt, vq_opt, opt):
+def load_res_model(vq_model, res_opt, vq_opt, opt):
     res_opt.num_quantizers = vq_opt.num_quantizers
     res_opt.num_tokens = vq_opt.nb_code
     res_transformer = ResidualTransformer(code_dim=vq_opt.code_dim,
@@ -83,9 +84,10 @@ def load_res_model(res_opt, vq_opt, opt):
                                             share_weight=res_opt.share_weight,
                                             clip_version=clip_version,
                                             opt=res_opt)
+    res_transformer.load_vq_codebooks(vq_model.quantizer.codebooks)
 
     ckpt = torch.load(pjoin(res_opt.checkpoints_dir, res_opt.dataset_name, res_opt.name, 'model', 'net_best_fid.tar'),
-                      map_location=opt.device)
+                      map_location=opt.device, weights_only=False)
     missing_keys, unexpected_keys = res_transformer.load_state_dict(ckpt['res_transformer'], strict=False)
     assert len(unexpected_keys) == 0
     assert all([k.startswith('clip_model.') for k in missing_keys])
@@ -141,14 +143,14 @@ if __name__ == '__main__':
     #################################
     res_opt_path = pjoin(opt.checkpoints_dir, opt.dataset_name, opt.res_name, 'opt.txt')
     res_opt = get_opt(res_opt_path, device=opt.device)
-    res_model = load_res_model(res_opt, vq_opt, opt)
+    res_model = load_res_model(vq_model, res_opt, vq_opt, opt)
 
     assert res_opt.vq_name == model_opt.vq_name
 
     #################################
     ######Loading M-Transformer######
     #################################
-    t2m_transformer = load_trans_model(model_opt, opt, 'latest.tar')
+    t2m_transformer = load_trans_model(vq_model, model_opt, opt, 'latest.tar')
 
     ##################################
     #####Loading Length Predictor#####
@@ -259,3 +261,6 @@ if __name__ == '__main__':
             plot_3d_motion(save_path, kinematic_chain, joint, title=caption, fps=20)
             np.save(pjoin(joint_path, "sample%d_repeat%d_len%d.npy"%(k, r, m_length[k])), joint)
             np.save(pjoin(joint_path, "sample%d_repeat%d_len%d_ik.npy"%(k, r, m_length[k])), ik_joint)
+            np.save(pjoin(joint_path, "sample%d_repeat%d_len%d_raw.npy"%(k, r, m_length[k])), joint_data)  # new
+            with open(pjoin(joint_path, "sample%d_repeat%d_len%d.txt"%(k, r, m_length[k])), 'w', encoding='utf-8') as file:
+                file.write(caption)

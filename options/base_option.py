@@ -8,11 +8,11 @@ class BaseOptions():
         self.initialized = False
 
     def initialize(self):
-        self.parser.add_argument('--name', type=str, default="t2m_nlayer8_nhead6_ld384_ff1024_cdp0.1_rvq6ns", help='Name of this trial')
+        self.parser.add_argument('--name', type=str, default="wise_mtrans", help='Name of this trial')  # wise_mtrans/t2m_nlayer8_nhead6_ld384_ff1024_cdp0.1_rvq6ns
 
-        self.parser.add_argument('--vq_name', type=str, default="rvq_nq1_dc512_nc512", help='Name of the rvq model.')
-
-        self.parser.add_argument("--gpu_id", type=int, default=-1, help='GPU id')
+        self.parser.add_argument('--vq_name', type=str, default="rvq_nq1_dc512_nc512", help='Name of the rvq model.')  # my_rvq/rvq_nq1_dc512_nc512
+        self.parser.add_argument('--mask_name', type=str, default="test", help='Name of this trial')
+        self.parser.add_argument("--gpu_id", type=int, default=0, help='GPU id')  # changed
         self.parser.add_argument('--dataset_name', type=str, default='t2m', help='Dataset Name, {t2m} for humanml3d, {kit} for kit-ml')
         self.parser.add_argument('--checkpoints_dir', type=str, default='./checkpoints', help='models are saved here.')
 
@@ -26,6 +26,7 @@ class BaseOptions():
         self.parser.add_argument("--unit_length", type=int, default=4, help="Downscale ratio of VQ")
 
         self.parser.add_argument('--force_mask', action="store_true", help='True: mask out conditions')
+        self.parser.add_argument('--fix_token_emb', action="store_true", help='True: mask out conditions')
 
         self.initialized = True
 

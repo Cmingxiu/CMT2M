@@ -1,0 +1,4 @@
+A person walks forwards, sits.#132
+A person sneaks away while walking sideways.#196
+the person was pushed but did not fall.#124
+this person stumbles left and right while moving forward.#132

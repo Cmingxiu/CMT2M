@@ -6,7 +6,7 @@ def arg_parse(is_train=False):
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
     ## dataloader
-    parser.add_argument('--dataset_name', type=str, default='humanml3d', help='dataset directory')
+    parser.add_argument('--dataset_name', type=str, default='t2m', help='dataset directory')  # changed
     parser.add_argument('--batch_size', default=256, type=int, help='batch size')
     parser.add_argument('--window_size', type=int, default=64, help='training motion length')
     parser.add_argument("--gpu_id", type=int, default=0, help='GPU id')
@@ -17,7 +17,7 @@ def arg_parse(is_train=False):
     parser.add_argument('--warm_up_iter', default=2000, type=int, help='number of total iterations for warmup')
     parser.add_argument('--lr', default=2e-4, type=float, help='max learning rate')
     parser.add_argument('--milestones', default=[150000, 250000], nargs="+", type=int, help="learning rate schedule (iterations)")
-    parser.add_argument('--gamma', default=0.1, type=float, help="learning rate decay")
+    parser.add_argument('--gamma', default=0.05, type=float, help="learning rate decay")
 
     parser.add_argument('--weight_decay', default=0.0, type=float, help='weight decay')
     parser.add_argument("--commit", type=float, default=0.02, help="hyper-parameter for the commitment loss")
@@ -38,7 +38,7 @@ def arg_parse(is_train=False):
                         help='dataset directory')
     parser.add_argument('--vq_norm', type=str, default=None, help='dataset directory')
 
-    parser.add_argument('--num_quantizers', type=int, default=3, help='num_quantizers')
+    parser.add_argument('--num_quantizers', type=int, default=6, help='num_quantizers')
     parser.add_argument('--shared_codebook', action="store_true")
     parser.add_argument('--quantize_dropout_prob', type=float, default=0.2, help='quantize_dropout_prob')
     # parser.add_argument('--use_vq_prob', type=float, default=0.8, help='quantize_dropout_prob')
@@ -47,7 +47,7 @@ def arg_parse(is_train=False):
 
 
     ## other
-    parser.add_argument('--name', type=str, default="test", help='Name of this trial')
+    parser.add_argument('--name', type=str, default="rvq_nq6_dc512_nc512_noshare_qdp0.2", help='Name of this trial')  # changed, test
     parser.add_argument('--is_continue', action="store_true", help='Name of this trial')
     parser.add_argument('--checkpoints_dir', type=str, default='./checkpoints', help='models are saved here')
     parser.add_argument('--log_every', default=10, type=int, help='iter log frequency')
@@ -60,7 +60,7 @@ def arg_parse(is_train=False):
     parser.add_argument('--which_epoch', type=str, default="all", help='Name of this trial')
 
     ## For Res Predictor only
-    parser.add_argument('--vq_name', type=str, default="rvq_nq6_dc512_nc512_noshare_qdp0.2", help='Name of this trial')
+    parser.add_argument('--vq_name', type=str, default="rvq_nq6_dc512_nc512_noshare_qdp0.2", help='Name of this trial')  # my_rvq/rvq_nq6_dc512_nc512_noshare_qdp0.2 
     # parser.add_argument('--n_res', type=int, default=2, help='Name of this trial')
     # parser.add_argument('--do_vq_res', action="store_true")
     parser.add_argument("--seed", default=3407, type=int)

@@ -79,6 +79,227 @@ class OutputProcess(nn.Module):
         output = self.poseFinal(hidden_states)  # [seqlen, bs, out_feats]
         output = output.permute(1, 2, 0)  # [bs, e, seqlen]
         return output
+    
+
+class FiLMLayer(nn.Module):
+    def __init__(self, d_model):
+        super().__init__()
+        self.ln = nn.LayerNorm(d_model)  # 先做LN更稳
+        self.mlp = nn.Sequential(
+            nn.Linear(d_model, 2*d_model),
+            nn.GELU(),
+            nn.Linear(2*d_model, 2*d_model)
+        )
+        # 可选门控，避免过度条件化
+        self.gate = nn.Parameter(torch.tensor(1.0))  # 标量，初始化为1
+
+    def forward(self, x, cond_vec):  # x:(b,n,d), cond_vec:(b,d)
+        # print(x.shape, cond_vec.shape)
+        x = self.ln(x)
+        gamma, beta = self.mlp(cond_vec).chunk(2, dim=-1)   # (b,d),(b,d)
+        gamma = gamma.unsqueeze(1)  # (b,1,d)
+        beta  = beta.unsqueeze(1)   # (b,1,d)
+        return x * (1 + self.gate * gamma) + self.gate * beta
+    
+
+# class DiTBlock(nn.Module):
+#     """
+#     DiT 风格 Block + adaLN：
+#     - Pre-LN + MHA + MLP
+#     - 利用 cond 生成每一层 LN 的 scale / shift
+#     x:    [L, B, D]
+#     cond: [B, D]   （全局条件向量）
+#     """
+#     def __init__(self, dim, num_heads, mlp_ratio=4.0, dropout=0.0, attn_dropout=0.0,
+#                  use_adaLN=True):
+#         super().__init__()
+#         self.dim = dim
+#         self.num_heads = num_heads
+#         self.use_adaLN = use_adaLN
+
+#         self.norm1 = nn.LayerNorm(dim)
+#         self.attn = nn.MultiheadAttention(
+#             embed_dim=dim,
+#             num_heads=num_heads,
+#             dropout=attn_dropout,
+#             batch_first=False,  # [L, B, D]
+#         )
+#         self.dropout1 = nn.Dropout(dropout)
+
+#         self.norm2 = nn.LayerNorm(dim)
+#         hidden_dim = int(dim * mlp_ratio)
+#         self.mlp = nn.Sequential(
+#             nn.Linear(dim, hidden_dim),
+#             nn.GELU(),
+#             nn.Dropout(dropout),
+#             nn.Linear(hidden_dim, dim),
+#             nn.Dropout(dropout),
+#         )
+
+#         if self.use_adaLN:
+#             # 用 cond 生成 (scale1, shift1, scale2, shift2)，每个 [B, D]
+#             self.adaLN_modulation = nn.Sequential(
+#                 nn.SiLU(),
+#                 nn.Linear(dim, dim * 4)
+#             )
+#         else:
+#             self.adaLN_modulation = None
+
+#     def forward(self, x, key_padding_mask=None, cond=None):
+#         """
+#         :param x: [L, B, D]
+#         :param key_padding_mask: [B, L], True=pad
+#         :param cond: [B, D]
+#         """
+#         if self.use_adaLN and cond is not None:
+#             # [B, 4D] -> 四组 [B, D]
+#             mod = self.adaLN_modulation(cond)   # (B, 4D)
+#             scale1, shift1, scale2, shift2 = mod.chunk(4, dim=-1)
+#         else:
+#             scale1 = shift1 = scale2 = shift2 = None
+
+#         # --- Self-Attention Block ---
+#         x_norm = self.norm1(x)   # [L, B, D]
+#         if scale1 is not None:
+#             # 把 cond 的 scale/shift broadcast 到时间维上
+#             x_norm = x_norm * (1 + scale1.unsqueeze(0)) + shift1.unsqueeze(0)
+
+#         attn_out, _ = self.attn(
+#             x_norm, x_norm, x_norm,
+#             key_padding_mask=key_padding_mask
+#         )
+#         x = x + self.dropout1(attn_out)
+
+#         # --- MLP Block ---
+#         x_norm2 = self.norm2(x)
+#         if scale2 is not None:
+#             x_norm2 = x_norm2 * (1 + scale2.unsqueeze(0)) + shift2.unsqueeze(0)
+
+#         mlp_out = self.mlp(x_norm2)
+#         x = x + mlp_out
+#         return x
+    
+class DiTBlock(nn.Module):
+    """
+    DiT 风格 Block + adaLN：
+    - Pre-LN + MHA + MLP
+    - 利用 cond 生成每一层 LN 的 scale / shift
+    x:    [L, B, D]
+    cond: [B, D]   （全局条件向量）
+    """
+    def __init__(self, dim, num_heads, mlp_ratio=4.0, dropout=0.0, attn_dropout=0.0,
+                 use_adaLN=True):
+        super().__init__()
+        self.dim = dim
+        self.num_heads = num_heads
+        self.use_adaLN = use_adaLN
+
+        self.norm1 = nn.LayerNorm(dim)
+        self.attn = nn.MultiheadAttention(
+            embed_dim=dim,
+            num_heads=num_heads,
+            dropout=attn_dropout,
+            batch_first=False,  # [L, B, D]
+        )
+        self.dropout1 = nn.Dropout(dropout)
+
+        self.conv_module = nn.Sequential(
+                nn.Conv1d(dim, dim, kernel_size=3, padding=1),
+                nn.GELU(),
+                nn.Conv1d(dim, dim, kernel_size=5, padding=2),
+                nn.Dropout(dropout),
+            )
+
+        self.norm2 = nn.LayerNorm(dim)
+        hidden_dim = int(dim * mlp_ratio)
+        self.mlp = nn.Sequential(
+            nn.Linear(dim, hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, dim),
+            nn.Dropout(dropout),
+        )
+
+        if self.use_adaLN:
+            # 用 cond 生成 (scale1, shift1, scale2, shift2)，每个 [B, D]
+            self.adaLN_modulation = nn.Sequential(
+                nn.SiLU(),
+                nn.Linear(dim, dim * 4)
+            )
+        else:
+            self.adaLN_modulation = None
+
+    def forward(self, x, key_padding_mask=None, cond=None):
+        """
+        :param x: [L, B, D]
+        :param key_padding_mask: [B, L], True=pad
+        :param cond: [B, D]
+        """
+        if self.use_adaLN and cond is not None:
+            # [B, 4D] -> 四组 [B, D]
+            mod = self.adaLN_modulation(cond)   # (B, 4D)
+            scale1, shift1, scale2, shift2 = mod.chunk(4, dim=-1)
+        else:
+            scale1 = shift1 = scale2 = shift2 = None
+
+        # --- Self-Attention Block ---
+        x_norm = self.norm1(x)   # [L, B, D]
+        if scale1 is not None:
+            # 把 cond 的 scale/shift broadcast 到时间维上
+            x_norm = x_norm * (1 + scale1.unsqueeze(0)) + shift1.unsqueeze(0)
+
+        attn_out, _ = self.attn(
+            x_norm, x_norm, x_norm,
+            key_padding_mask=key_padding_mask
+        )
+        x = x + self.dropout1(attn_out)
+
+        x_conv = x.transpose(0, 1).transpose(1, 2)
+        x_conv = self.conv_module(x_conv)   # [B, D, L]
+        # -> [L, B, D]
+        x_conv = x_conv.transpose(1, 2).transpose(0, 1)
+        x = x + x_conv  
+
+        # --- MLP Block ---
+        x_norm2 = self.norm2(x)
+        if scale2 is not None:
+            x_norm2 = x_norm2 * (1 + scale2.unsqueeze(0)) + shift2.unsqueeze(0)
+
+        mlp_out = self.mlp(x_norm2)
+        x = x + mlp_out
+        return x
+    
+    
+class DiTEncoder(nn.Module):
+    """
+    DiT Encoder: 多个 DiTBlock + 最后一个 LayerNorm
+    forward(x, src_key_padding_mask, cond)
+    """
+    def __init__(self, dim, depth, num_heads, mlp_ratio=4.0,
+                 dropout=0.0, attn_dropout=0.0, use_adaLN=True):
+        super().__init__()
+        self.blocks = nn.ModuleList([
+            DiTBlock(
+                dim=dim,
+                num_heads=num_heads,
+                mlp_ratio=mlp_ratio,
+                dropout=dropout,
+                attn_dropout=attn_dropout,
+                use_adaLN=use_adaLN,
+            )
+            for _ in range(depth)
+        ])
+        self.final_norm = nn.LayerNorm(dim)
+
+    def forward(self, x, src_key_padding_mask=None, cond=None):
+        # x: [L, B, D]; cond: [B, D]
+        for blk in self.blocks:
+            x = blk(x, key_padding_mask=src_key_padding_mask, cond=cond)
+        x = self.final_norm(x)
+        return x
+    
+
+
 
 
 class MaskTransformer(nn.Module):
@@ -107,16 +328,45 @@ class MaskTransformer(nn.Module):
         self.input_process = InputProcess(self.code_dim, self.latent_dim)
         self.position_enc = PositionalEncoding(self.latent_dim, self.dropout)
 
-        seqTransEncoderLayer = nn.TransformerEncoderLayer(d_model=self.latent_dim,
-                                                          nhead=num_heads,
-                                                          dim_feedforward=ff_size,
-                                                          dropout=dropout,
-                                                          activation='gelu')
+        # seqTransEncoderLayer = nn.TransformerEncoderLayer(d_model=self.latent_dim,
+        #                                                   nhead=num_heads,
+        #                                                   dim_feedforward=ff_size,
+        #                                                   dropout=dropout,
+        #                                                   activation='gelu')
 
-        self.seqTransEncoder = nn.TransformerEncoder(seqTransEncoderLayer,
-                                                     num_layers=num_layers)
+        # self.seqTransEncoder = nn.TransformerEncoder(seqTransEncoderLayer,
+        #                                              num_layers=num_layers)
 
-        self.encode_action = partial(F.one_hot, num_classes=self.num_actions)
+        # __init__ 里
+        # self.batch_first = True  # 建议同时把 encoder 切到 batch_first 模式
+        # seq_layer = nn.TransformerEncoderLayer(
+        #     d_model=self.latent_dim,
+        #     nhead=num_heads,
+        #     dim_feedforward=ff_size,
+        #     dropout=dropout,
+        #     activation='gelu',
+        #     batch_first=True,
+        #     norm_first=True
+        # )
+        # self.seqTransEncoder = nn.TransformerEncoder(seq_layer, num_layers=num_layers)
+
+        # # 和 encoder 层一一对应的 FiLM 模块
+        # self.film_blocks = nn.ModuleList([FiLMLayer(self.latent_dim) for _ in range(num_layers)])
+
+        mlp_ratio = ff_size / latent_dim
+        self.seqTransEncoder = DiTEncoder(
+            dim=self.latent_dim,
+            depth=num_layers,
+            num_heads=num_heads,
+            mlp_ratio=mlp_ratio,
+            dropout=dropout,
+            attn_dropout=dropout,
+            use_adaLN=True,   # 开启 cond 调制
+        )
+
+
+
+        self.enc_action = partial(F.one_hot, num_classes=self.num_actions)
 
         # if self.cond_mode != 'no_cond':
         if self.cond_mode == 'text':
@@ -207,37 +457,109 @@ class MaskTransformer(nn.Module):
         else:
             return cond
 
+    # def trans_forward(self, motion_ids, cond, padding_mask, force_mask=False):
+    #     '''
+    #     :param motion_ids: (b, seqlen)
+    #     :padding_mask: (b, seqlen), all pad positions are TRUE else FALSE
+    #     :param cond: (b, embed_dim) for text, (b, num_actions) for action
+    #     :param force_mask: boolean
+    #     :return:
+    #         -logits: (b, num_token, seqlen)
+    #     '''
+
+    #     cond = self.mask_cond(cond, force_mask=force_mask)
+
+    #     # print(motion_ids.shape)
+    #     x = self.token_emb(motion_ids)
+    #     # print(x.shape)
+    #     # (b, seqlen, d) -> (seqlen, b, latent_dim)
+    #     x = self.input_process(x)
+
+    #     cond = self.cond_emb(cond).unsqueeze(0) #(1, b, latent_dim)
+
+    #     x = self.position_enc(x)
+    #     xseq = torch.cat([cond, x], dim=0) #(seqlen+1, b, latent_dim)
+
+    #     padding_mask = torch.cat([torch.zeros_like(padding_mask[:, 0:1]), padding_mask], dim=1) #(b, seqlen+1)
+    #     # print(xseq.shape, padding_mask.shape)
+
+    #     # print(padding_mask.shape, xseq.shape)
+
+    #     output = self.seqTransEncoder(xseq, src_key_padding_mask=padding_mask)[1:] #(seqlen, b, e)
+    #     logits = self.output_process(output) #(seqlen, b, e) -> (b, ntoken, seqlen)
+    #     return logits
+    # def trans_forward(self, motion_ids, cond, padding_mask, force_mask=False):
+    #     # motion_ids:(b,n)  padding_mask:(b,n) True=pad
+    #     cond = self.mask_cond(cond, force_mask=force_mask)                # (b,embed)
+    #     x = self.token_emb(motion_ids)                                    # (b,n,code_dim)
+    #     x = self.input_process(x)                                         # (b,n,latent)
+    #     x = self.position_enc(x).permute(1,0,2)                                       # (b,n,latent)
+
+    #     # 条件向量到 latent 维
+    #     cond_vec = self.cond_emb(cond)                                    # (b,latent)
+
+    #     # 如果你还想保留“cond token 拼接”，可以这样：
+    #     # cond_tok = cond_vec.unsqueeze(1)                                 # (b,1,latent)
+    #     # x = torch.cat([cond_tok, x], dim=1)                              # (b,n+1,latent)
+    #     # padding_mask = torch.cat([torch.zeros_like(padding_mask[:, :1]), padding_mask], dim=1)
+
+    #     # 逐层：FiLM -> 原始EncoderLayer
+    #     out = x
+    #     for film, layer in zip(self.film_blocks, self.seqTransEncoder.layers):
+    #         out = film(out, cond_vec)                                     # (b,n,latent)
+    #         out = layer(out, src_key_padding_mask=padding_mask)           # (b,n,latent)
+    #     out = out.permute(1,0,2)                                           # (n,b,latent)
+    #     logits = self.output_process(out)                                 # 形如 (b,ntoken,n) 或 (b,n,ntoken)
+    #     # 维度按你的 OutputProcess_Bert 接口来，若需要 (b,ntoken,n)，这里再 permute
+    #     return logits
+
     def trans_forward(self, motion_ids, cond, padding_mask, force_mask=False):
-        '''
+        """
         :param motion_ids: (b, seqlen)
-        :padding_mask: (b, seqlen), all pad positions are TRUE else FALSE
-        :param cond: (b, embed_dim) for text, (b, num_actions) for action
-        :param force_mask: boolean
-        :return:
-            -logits: (b, num_token, seqlen)
-        '''
+        :param padding_mask: (b, seqlen), pad=True
+        :param cond: (b, embed_dim) for text / action / uncond
+        """
+        # 1) 先做 dropout / masking
+        cond = self.mask_cond(cond, force_mask=force_mask)    # (b, d_cond)
 
-        cond = self.mask_cond(cond, force_mask=force_mask)
+        # 2) token embedding
+        x = self.token_emb(motion_ids)         # (b, seqlen, code_dim)
+        x = self.input_process(x)              # (seqlen, b, latent_dim)
 
-        # print(motion_ids.shape)
-        x = self.token_emb(motion_ids)
-        # print(x.shape)
-        # (b, seqlen, d) -> (seqlen, b, latent_dim)
-        x = self.input_process(x)
+        # 3) cond 映射到 latent_dim，并既用作 token、又用作 LN 调制
+        cond_emb = self.cond_emb(cond)         # (b, latent_dim)
+        cond_token = cond_emb.unsqueeze(0)     # (1, b, latent_dim)
 
-        cond = self.cond_emb(cond).unsqueeze(0) #(1, b, latent_dim)
+        # 4) pos encoding
+        x = self.position_enc(x)               # (seqlen, b, latent_dim)
 
-        x = self.position_enc(x)
-        xseq = torch.cat([cond, x], dim=0) #(seqlen+1, b, latent_dim)
+        # 5) 把 cond token 拼到最前面
+        # xseq = torch.cat([cond_token, x], dim=0)  # (seqlen+1, b, latent_dim)
 
-        padding_mask = torch.cat([torch.zeros_like(padding_mask[:, 0:1]), padding_mask], dim=1) #(b, seqlen+1)
-        # print(xseq.shape, padding_mask.shape)
+        # 6) padding mask 同样在前面加一个 False 给 cond token
+        # padding_mask = torch.cat(
+        #     [torch.zeros_like(padding_mask[:, 0:1]), padding_mask],
+        #     dim=1
+        # )                                       # (b, seqlen+1)
 
-        # print(padding_mask.shape, xseq.shape)
+        # 7) DiTEncoder：把 cond_emb 传进去做 adaLN 调制
+        #    输出仍是 [L, B, D]，我们丢掉索引 0 的 cond token
+        # output = self.seqTransEncoder(
+        #     xseq,
+        #     src_key_padding_mask=padding_mask,
+        #     cond=cond_emb,                      # (b, latent_dim)
+        # )[1:]                                   # (seqlen, b, latent_dim)
 
-        output = self.seqTransEncoder(xseq, src_key_padding_mask=padding_mask)[1:] #(seqlen, b, e)
-        logits = self.output_process(output) #(seqlen, b, e) -> (b, ntoken, seqlen)
+        output = self.seqTransEncoder(
+            x,
+            src_key_padding_mask=padding_mask,
+            cond=cond_emb,                      # (b, latent_dim)
+        )                                   # (seqlen, b, latent_dim)
+
+        logits = self.output_process(output)    # (b, ntoken, seqlen)
         return logits
+
+
 
     def forward(self, ids, y, m_lens):
         '''
@@ -647,7 +969,7 @@ class ResidualTransformer(nn.Module):
                                                      num_layers=num_layers)
 
         self.encode_quant = partial(F.one_hot, num_classes=self.opt.num_quantizers)
-        self.encode_action = partial(F.one_hot, num_classes=self.num_actions)
+        self.enc_action = partial(F.one_hot, num_classes=self.num_actions)
 
         self.quant_emb = nn.Linear(self.opt.num_quantizers, self.latent_dim)
         # if self.cond_mode != 'no_cond':

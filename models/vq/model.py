@@ -50,6 +50,7 @@ class RVQVAE(nn.Module):
         return x
 
     def encode(self, x):
+
         N, T, _ = x.shape
         x_in = self.preprocess(x)
         x_encoder = self.encoder(x_in)
@@ -62,6 +63,7 @@ class RVQVAE(nn.Module):
         return code_idx, all_codes
 
     def forward(self, x):
+        # （256,64, 263) ——> (256, 263,64)
         x_in = self.preprocess(x)
         # Encode
         x_encoder = self.encoder(x_in)
@@ -78,6 +80,8 @@ class RVQVAE(nn.Module):
         return x_out, commit_loss, perplexity
 
     def forward_decoder(self, x):
+
+        
         x_d = self.quantizer.get_codes_from_indices(x)
         # x_d = x_d.view(1, -1, self.code_dim).permute(0, 2, 1).contiguous()
         x = x_d.sum(dim=0).permute(0, 2, 1)
